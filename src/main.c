@@ -47,13 +47,13 @@
 #include <arch/zxn.h>
 #include <arch/zxn/esxdos.h>
 
-#include "version.h"
+#include "libzxn.h"
 #include "pwd.h"
+#include "version.h"
 
 /*============================================================================*/
 /*                               Defines                                      */
 /*============================================================================*/
-#define END_OF_LIST (0x7FFF)
 
 /*============================================================================*/
 /*                               Namespaces                                   */
@@ -66,21 +66,6 @@
 /*============================================================================*/
 /*                               Typ-Definitionen                             */
 /*============================================================================*/
-/*!
-Structure of an entry of the global error code and text table
-*/
-typedef struct _errentry
-{
-  /*!
-  Error code
-  */
-  int iCode;
-
-  /*!
-  Pointer to a textual description
-  */
-  const unsigned char* acText;
-} errentry_t;
 
 /*============================================================================*/
 /*                               Konstanten                                   */
@@ -112,7 +97,7 @@ static struct _state
 
   /*!
   */
-  unsigned char acPathName[ESX_PATHNAME_MAX];
+  char_t acPathName[ESX_PATHNAME_MAX];
 
   /*!
   Exitcode of the application, that is handovered to BASIC
@@ -158,20 +143,6 @@ This function prints the current working directory
 */
 int printCwd(void);
 
-/*!
-This function returns a pointer to a textual error message to given error code.
-@param iCode Error code
-@return Pointer to a human readable error message
-*/
-const unsigned char* zxn_strerror(int iCode);
-
-/*!
-In this function cleans up the given path ('\\' => '/', remove trailing '/' )
-@param acPath Path to clean up
-@return "0" = no error
-*/
-int normalizepath(unsigned char* acPath);
-
 /*============================================================================*/
 /*                               Klassen                                      */
 /*============================================================================*/
@@ -188,10 +159,9 @@ void _construct(void)
   g_tState.eAction       = ACTION_NONE;
   g_tState.iExitCode     = EOK;
   g_tState.acPathName[0] = '\0';
-  g_tState.uiCpuSpeed    = ZXN_READ_REG(REG_TURBO_MODE) & 0x03;
+  g_tState.uiCpuSpeed    = zxn_getspeed();
 
-  ZXN_NEXTREG(REG_TURBO_MODE, RTM_28MHZ);
-
+  zxn_setspeed(RTM_28MHZ);
   g_tState.bInitialized  = true;
 }
 
@@ -203,7 +173,8 @@ void _destruct(void)
 {
   if (g_tState.bInitialized)
   {
-    ZXN_WRITE_REG(REG_TURBO_MODE, g_tState.uiCpuSpeed);
+    zxn_setspeed(g_tState.uiCpuSpeed);
+    g_tState.bInitialized  = false;
   }
 }
 
@@ -348,7 +319,7 @@ int printCwd(void)
 
   if (0 == (iReturn = esx_f_getcwd(g_tState.acPathName)))
   {
-    normalizepath(g_tState.acPathName);
+    zxn_normalizepath(g_tState.acPathName);
     fprintf(stdout, "%s\n", g_tState.acPathName);
   }
   else
@@ -358,128 +329,6 @@ int printCwd(void)
   }
 
   return iReturn;
-}
-
-
-/*----------------------------------------------------------------------------*/
-/* normalizepath()                                                            */
-/*----------------------------------------------------------------------------*/
-int normalizepath(unsigned char* acPath)
-{
-  /*
-  ZX Spectrum Next Pfad-Normalisierung (in-place, joinbar)
-  - '\\' => '/'
-  - doppelte '/' zu einem '/'
-  - trailing '/' entfernen (ausser bei "/" => "/.")
-  - "/" wird zu "/."   (joinbar, aber bleibt im Root)
-  - "X:/" wird zu "X:"
-  Rueckgabe: EOK oder EINVAL bei Fehler.
-  */
-
-  if (NULL == acPath)
-  {
-    return EINVAL;
-  }
-
-  /* 1) '\' => '/' und doppelte '/' entfernen */
-  size_t r = 0, w = 0;
-  while ('\0' != acPath[r])
-  {
-    char c = acPath[r++];
-
-    if ('\\' == c)
-    {
-      c = '/';
-    }
-
-    if ('/' == c)
-    {
-      if ((0 < w) && ('/' == acPath[w - 1]))
-      {
-        continue;
-      }
-    }
-
-    acPath[w++] = c;
-  }
-
-  acPath[w] = '\0';
-
-  /* 2) Spezialfaelle fuer "joinbare" Basen */
-  if ((1 == w) && ('/' == acPath[0]))
-  {
-    /* "/" => "/." */
-    acPath[1] = '.';
-    acPath[2] = '\0';
-    return EOK;
-  }
-
-  if ((3 == w) && isalpha((unsigned char) acPath[0]) && (':' == acPath[1]) && ('/' == acPath[2]))
-  {
-    /* "X:/" => "X:" */
-    acPath[2] = '\0';
-    return EOK;
-  }
-
-  /* 3) Allgemein: trailing '/' entfernen */
-  while ((0 < w) && ('/' == acPath[w - 1]))
-  {
-    acPath[--w] = '\0';
-  }
-
-  return EOK;
-}
-
-
-/*----------------------------------------------------------------------------*/
-/* zxn_strerror()                                                             */
-/*----------------------------------------------------------------------------*/
-const unsigned char* zxn_strerror(int iCode)
-{
-  /*!
-  Table to define textual error messages that are returned to NextOS/BASIC.
-  Each text-entry needs to be terminated with BIT7 set in the last character of
-  the string. 
-  */
-  static const errentry_t g_tErrTable[] =
-  {
-    {EOK,         "no erro"                   "\xF2"}, /* 'r' | 0x80 */
-    {EACCES,      "access denie"              "\xE4"}, /* 'd' | 0x80 */
-    {EBADF,       "bad fil"                   "\xE5"}, /* 'e' | 0x80 */
-    {EBDFD,       "bad file descripto"        "\xF2"}, /* 'r' | 0x80 */
-    {EDOM,        "out of domain of functio"  "\xEE"}, /* 'n' | 0x80 */
-    {EFBIG,       "file too larg"             "\xE5"}, /* 'e' | 0x80 */
-    {EINVAL,      "invalid valu"              "\xE5"}, /* 'e' | 0x80 */
-    {EMFILE,      "too many open file"        "\xE5"}, /* 'e' | 0x80 */
-    {ENFILE,      "too many open files in syste\xED"}, /* 'm' | 0x80 */
-    {ENOLCK,      "no locks availabl"         "\xE5"}, /* 'e' | 0x80 */
-    {ENOMEM,      "out of me"                 "\xED"}, /* 'm' | 0x80 */
-    {ENOTSUP,     "not supporte"              "\xE4"}, /* 'd' | 0x80 */
-    {EOVERFLOW,   "overflo"                   "\xEF"}, /* 'w' | 0x80 */
-    {ERANGE,      "out of rang"               "\xE5"}, /* 'e' | 0x80 */
-    {ESTAT,       "bad stat"                  "\xF4"}, /* 't' | 0x80 */
-    {EAGAIN,      "resource temp. unavailabl" "\xE5"}, /* 'e' | 0x80 */
-    {EWOULDBLOCK, "operation would bloc"      "\xEB"}, /* 'k' | 0x80 */
-    /* ---------------- APPLICATION SPECIFIC ----------------------- */
-    {EBREAK,      "D BREAK - no repea"        "\xF4"}, /* 't' | 0x80 */
-    {ETIMEOUT,    "timeout erro"              "\xF2"}, /* 'r' | 0x80 */
-    /* ---------------- END-OF-LIST -------------------------------- */
-    {END_OF_LIST, "unknown erro"              "\xF2"}  /* 'r' | 0x80 */
-  };
-
-  const errentry_t* pIndex = g_tErrTable;
-
-  while (END_OF_LIST != pIndex->iCode)
-  {
-    if (iCode == pIndex->iCode)
-    {
-      break;
-    }
-
-    ++pIndex;
-  }
-
-  return pIndex->acText;
 }
 
 
