@@ -28,3 +28,4 @@ Development is done with "z88dk" and "Visual Studio Code" on Windows.
     0.1.1    Error handling of esxDOS function call improved
     0.1.2    Normalization of the printed path reworked [no trailing '/' anymore]
     0.1.3    Potential error in use of "strupr" fixed
+    0.2.0    Path can be set as BASIC variable

@@ -96,6 +96,24 @@ static struct _state
   uint8_t uiCpuSpeed;
 
   /*!
+  If this flag is set, no messages are printed to the console (except error
+  messages)
+  */
+  bool bQuiet;
+
+  /*!
+  If this variable is set to "true", the currenmt working directory is as a
+  string variable exported to BASIC 
+  */
+  bool bSetVar;
+
+  /*!
+  Name of the BASIC variable ('a' - 'z')
+  */
+  char_t cVarName;
+
+  /*!
+  Buffer to hold the current working directory
   */
   char_t acPathName[ESX_PATHNAME_MAX];
 
@@ -143,6 +161,21 @@ This function prints the current working directory
 */
 int printCwd(void);
 
+/*!
+Execute a BASIC command stored in "pCommand"
+@param pCommand Pointer to buffer containing the command(s)
+@return EOK = Success
+*/
+extern uint8_t execBasic(const uint8_t* pCommand) __z88dk_fastcall;
+
+/*!
+This function can be used to set a BASIC string variable to the given value
+@param cVar Name of the variable to set
+@param acValue Value to set
+@return 0 = no error
+*/
+int setStrVariable(char_t cVar, char_t* acValue);
+
 /*============================================================================*/
 /*                               Klassen                                      */
 /*============================================================================*/
@@ -160,6 +193,9 @@ void _construct(void)
   g_tState.iExitCode     = EOK;
   g_tState.acPathName[0] = '\0';
   g_tState.uiCpuSpeed    = zxn_getspeed();
+  g_tState.bQuiet        = false;
+  g_tState.bSetVar       = false;
+  g_tState.cVarName      = '-';
 
   zxn_setspeed(RTM_28MHZ);
   g_tState.bInitialized  = true;
@@ -238,6 +274,30 @@ int parseArguments(int argc, char* argv[])
       {
         g_tState.eAction = ACTION_INFO;
       }
+      else if ((0 == strcmp(acArg, "-q")) || (0 == stricmp(acArg, "--quiet")))
+      {
+        g_tState.bQuiet = true;
+      }
+      else if ((0 == strcmp(acArg, "-s")) || (0 == stricmp(acArg, "--set")))
+      {
+        if ((i + 1) < argc)
+        {
+          g_tState.bSetVar  = true;
+          g_tState.cVarName = tolower(argv[++i][0]);
+
+          if (!ZXN_BETWEEN(g_tState.cVarName, 'a', 'z'))
+          {
+            fprintf(stderr, "invalid variable name: '%c'\n", g_tState.cVarName);
+            iReturn = EINVAL;
+          }
+        }
+        else
+        {
+          fprintf(stderr, "option %s requires a value\n", acArg);
+          iReturn = EINVAL;
+          break;
+        }  
+      }
       else
       {
         fprintf(stderr, "unknown option: %s\n", acArg);
@@ -269,19 +329,19 @@ int parseArguments(int argc, char* argv[])
 /*----------------------------------------------------------------------------*/
 int showHelp(void)
 {
-  unsigned char acAppName[0x10];
+  char_t acAppName[0x10];
   strncpy(acAppName, VER_INTERNALNAME_STR, sizeof(acAppName));
   strupr(acAppName);
 
+  /*      0.........1.........2.........3.      */
   printf("%s\n\n", VER_FILEDESCRIPTION_STR);
-
   printf("%s\n\n", "For anyone (like me) who keeps forgetting that \"CD\" " \
-         "does exactly the same thing ...");
-
-  printf("%s [-h][-v]\n\n", acAppName);
-  //      0.........1.........2.........3.
-  printf(" -h[elp]     print this help\n");
-  printf(" -v[ersion]  print version info\n");
+                   "does exactly the same thing ...");
+  printf("%s [-q][-s name][-h|-v]\n\n", acAppName);
+  printf(" -q[uiet]   no screen output\n");
+  printf(" -s[et]     set variable 'name'\n");
+  printf(" -h[elp]    print this help\n");
+  printf(" -v[ersion] print version info\n");
 
   return EOK;
 }
@@ -292,18 +352,28 @@ int showHelp(void)
 /*----------------------------------------------------------------------------*/
 int showInfo(void)
 {
-  uint16_t uiOsVersion = esx_m_dosversion();
-
-  unsigned char acAppName[0x10];
+  char_t acAppName[0x10];
   strncpy(acAppName, VER_INTERNALNAME_STR, sizeof(acAppName));
   strupr(acAppName);
 
+  uint16_t uiOsVer = esx_m_dosversion();
+  
+  /*      0.........1.........2.........3.      */
   printf("%s " VER_LEGALCOPYRIGHT_STR "\n", acAppName);
-  //      0.........1.........2.........3.
-  printf(" Version %s (NextOS %d.%02d)\n",
-         VER_FILEVERSION_STR,
-         ESX_DOSVERSION_NEXTOS_MAJOR(uiOsVersion),
-         ESX_DOSVERSION_NEXTOS_MINOR(uiOsVersion));
+  printf(" version " VER_FILEVERSION_STR " (NextOS %d.%02d)\n",
+         zxn_bcd2bin(ESX_DOSVERSION_NEXTOS_MAJOR(uiOsVer)),
+         zxn_bcd2bin(ESX_DOSVERSION_NEXTOS_MINOR(uiOsVer)));
+  printf(" version " ZXN_VERSION_STR " (libzxn)\n");
+
+#if 0 /* DOES NOT WORK ? */
+ #if defined(__SDCC)
+  #define SDCC_VERSION_STR ZXN_VER_STR(__SDCC_VERSION_MAJOR) "." \
+                           ZXN_VER_STR(__SDCC_VERSION_MINOR) "." \
+                           ZXN_VER_STR(__SDCC_VERSION_PATCH)
+  printf(" version " SDCC_VERSION_STR " (SDCC)\n");
+ #endif
+#endif
+
   printf(" Stefan Zell (info@diezells.de)\n");
 
   return EOK;
@@ -320,7 +390,30 @@ int printCwd(void)
   if (0 == (iReturn = esx_f_getcwd(g_tState.acPathName)))
   {
     zxn_normalizepath(g_tState.acPathName);
-    fprintf(stdout, "%s\n", g_tState.acPathName);
+
+    if (!g_tState.bQuiet)
+    {
+      fprintf(stdout, "%s\n", g_tState.acPathName);
+    }
+
+    if (g_tState.bSetVar)
+    {
+      if (ZXN_BETWEEN(g_tState.cVarName, 'a', 'z'))
+      {
+        int iResult = EOK;
+
+        if (EOK != (iResult = setStrVariable(g_tState.cVarName, g_tState.acPathName)))
+        {
+          fprintf(stderr, "unable to set variable: 0x%02X\n", iResult);
+          iReturn = ESTAT;
+        }
+      }
+      else
+      {
+        fprintf(stderr, "invalid variable name: '%c'\n", g_tState.cVarName);
+        iReturn = ERANGE;
+      }
+    }
   }
   else
   {
@@ -329,6 +422,96 @@ int printCwd(void)
   }
 
   return iReturn;
+}
+
+
+/*----------------------------------------------------------------------------*/
+/* setStrVariable()                                                           */
+/*----------------------------------------------------------------------------*/
+int setStrVariable(char_t cVar, char_t* acValue)
+{
+  int iResult = 0;
+
+  /*
+  Content of buffer {LET x$="value"}:
+
+  uiBuffer[0] = 0xF1 ("LET")
+  uiBuffer[1] = cVar
+  uiBuffer[2] = '$'
+  uiBuffer[3] = '='
+  uiBuffer[4] = '\"'
+  uiBuffer[5] = acValue
+  uiBuffer[ ] = '\"'
+  uiBuffer[ ] = '\r'
+  uiBuffer[ ] = '\0'
+  */
+
+#if 1
+  /*
+  ACHTUNG:  Wenn mehr Speicher auf dem Stack allokiert wird, dann scheint es
+            ein Problem mit dem Interpreter zu geben: Er meldet Fehler "4"
+            ("out of memory") ...
+  */
+
+  // uint8_t uiBuffer[ESXDOS_PATH_MAX + 8];
+  uint8_t uiBuffer[0x80 + 8];
+  const uint16_t uiSIZE = sizeof(uiBuffer);
+
+  DBGPRINTF("buffer = %p (0x%04X)\n", uiBuffer, uiSIZE);
+
+  iResult = snprintf((char*) uiBuffer, uiSIZE, "%c%c$=\"%s\"\r",
+                     0xF1, /* "LET" */
+                     cVar,
+                     acValue);
+
+  if ((iResult < 0) || (iResult >= uiSIZE))
+  {
+    return ENOMEM;
+  }
+
+  return execBasic(uiBuffer);
+
+#else
+  /*
+  ACHTUNG:  Wenn der Puffer auf dem Heap allokiert wird, dann stuerzt die
+            Anwendung einfach ab ... und startet den Next neu ...
+  */
+
+  const uint16_t uiSIZE = ESXDOS_PATH_MAX + 8;
+
+  uint8_t* uiBuffer = malloc(uiSIZE);
+
+  DBGPRINTF("buffer = %p (0x%04X)\n", uiBuffer, uiSIZE);
+
+  if (0 != uiBuffer)
+  {
+    iResult = snprintf((char*) uiBuffer, uiSIZE, "%c%c$=\"%s\"\r",
+                       0xF1, /* "LET" */
+                       cVar,
+                       acValue);
+
+    if ((iResult < 0) || (iResult >= uiSIZE))
+    {
+      iResult = EOVERFLOW;
+    }
+    else
+    {
+      iResult = execBasic(uiBuffer);
+    }
+
+    if (0 != uiBuffer)
+    {
+      free(uiBuffer);
+      uiBuffer = 0;
+    }
+  }
+  else
+  {
+    iResult = ENOMEM;
+  }
+
+  return iResult;
+#endif
 }
 
 

@@ -36,9 +36,11 @@ LIB_DIR := $(if $(wildcard ../../../lib),../../../lib,../lib)
 
 ### Source Files #######################
 SRCS := $(wildcard $(SRC_DIR)/*.c)
+SRCS += $(wildcard $(SRC_DIR)/*.asm)
 
 ### Compiler Flags #####################
 CFLAGS := -compiler=sdcc --vc -SO3 --opt-code-size -pragma-include:$(INC_DIR)/zpragma.inc
+CFLAGS += -Cs "--disable-warning 323" # Function main should be void main(void) or int main(void)
 CFLAGS += -I$(INC_DIR)
 CFLAGS += -I$(LIB_DIR)/libzxn/inc
 
@@ -72,18 +74,13 @@ LDFLAGS += -s
 endif
 
 ### Build Target #######################
-all: libzxn
-#	$(info LIB_DIR = $(LIB_DIR))
+all: $(APPNAME) 
+
+$(APPNAME): libzxn
 	$(CC) +$(TARGET) $(CFLAGS) $(SRCS) $(LDFLAGS)
-ifeq ($(APPTYPE), dotn)
-ifeq ($(OS),Windows_NT)
-#	@$(RM) $(BUILD_DIR)/$(APPNAME)
-#	@$(MV) $(BUILD_DIR)/orgele $(BUILD_DIR)/$(APPNAME)
-endif
-endif
 
 libzxn:
-	$(MAKE) -C $(LIB_DIR)/libzxn/build BUILD=$(BUILD)
+	$(MAKE) -C $(LIB_DIR)/libzxn/build BUILD=$(BUILD) --no-print-directory
 
 ### Push to emulator image #############
 push:
@@ -97,4 +94,4 @@ clean:
 	@$(RM) $(wildcard $(BLD_DIR)/*.sym)
 	@$(RM) $(wildcard $(SRC_DIR)/*.lis)
 	@$(RM) $(wildcard $(SRC_DIR)/*.sym)
-	@$(MAKE) -C $(LIB_DIR)/libzxn/build clean
+	@$(MAKE) -C $(LIB_DIR)/libzxn/build clean --no-print-directory
